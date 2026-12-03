@@ -176,7 +176,7 @@ export default function IndicatorsPage() {
     const router = useRouter()
     const [user, setUser]       = useState<any>(null)
     const [loading, setLoading] = useState(true)
-    const [stats, setStats]     = useState<IndicatorStats | null>(null)
+    const [stats, setStats]     = useState<(IndicatorStats & { atrasadosActuales: MoldIndicatorRow[] }) | null>(null)
 
     const [dateRange, setDateRange] = useState({
         start: new Date().toISOString().split('T')[0],
@@ -306,22 +306,9 @@ export default function IndicatorsPage() {
             result.push({ ...r, tag: inB ? 'ambos' : 'comprometido', cumple })
         })
 
-        // B. Atrasados previos (los que vienen de periodos anteriores y siguen en reparación)
-        const filteredPrev = selectedCat === 'Todos' 
-            ? (stats as any).atrasadosPrevios || []
-            : ((stats as any).atrasadosPrevios || []).filter((r: any) => getCategory(r) === selectedCat)
-
         const processedIds = new Set(result.map(r => r.id))
 
-        filteredPrev.forEach((r: any) => {
-            if (!processedIds.has(r.id)) {
-                // Si no estaba en comprometidos, lo agregamos
-                result.push({ ...r, tag: 'comprometido', cumple: false })
-                processedIds.add(r.id)
-            }
-        })
-
-        // C. Entregados (los que se entregaron en el rango pero no estaban comprometidos para este periodo)
+        // B. Entregados (los que se entregaron en el rango pero no estaban comprometidos para este periodo)
         filteredEntr.forEach(r => {
             if (processedIds.has(r.id)) {
                 // Si ya estaba (como comprometido o atrasado), lo marcamos como 'ambos'
@@ -338,7 +325,27 @@ export default function IndicatorsPage() {
 
         result.sort((a, b) => (a.fecha_esperada || '').localeCompare(b.fecha_esperada || ''))
         return result
-    }, [filteredComp, filteredEntr, stats, selectedCat])
+    }, [filteredComp, filteredEntr, stats])
+
+    // Moldes atrasados (botón rojo): los incumplidos del período + todo lo que a hoy
+    // (fecha de revisión) sigue abierto con la fecha esperada vencida, aunque su
+    // fecha esperada sea anterior al rango analizado.
+    const delayedRows = useMemo((): TableRow[] => {
+        if (!stats) return []
+        const eventKey = (r: MoldIndicatorRow) => `${(r.serial || '').trim().toUpperCase()}|${r.fecha_entrada || ''}`
+        const rows = tableRows.filter(r => !r.cumple)
+        const seen = new Set(rows.map(eventKey))
+        const actuales = stats.atrasadosActuales || []
+        actuales
+            .filter(r => selectedCat === 'Todos' || getCategory(r) === selectedCat)
+            .forEach(r => {
+                const key = eventKey(r)
+                if (seen.has(key)) return
+                seen.add(key)
+                rows.push({ ...r, tag: 'comprometido', cumple: false })
+            })
+        return rows.sort((a, b) => (a.fecha_esperada || '').localeCompare(b.fecha_esperada || ''))
+    }, [tableRows, stats, selectedCat])
 
     const activeCat = CATEGORIES.find(c => c.key === selectedCat)!
     const col       = COLOR[activeCat.color]
@@ -703,8 +710,8 @@ export default function IndicatorsPage() {
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                                        {tableRows.filter(r => !r.cumple).length > 0 ? (
-                                            tableRows.filter(r => !r.cumple).map((m, i) => {
+                                        {delayedRows.length > 0 ? (
+                                            delayedRows.map((m, i) => {
                                                 const format = (d: string | null) => d ? new Date(d + 'T00:00:00').toLocaleDateString('es-CO') : '---'
                                                 return (
                                                     <tr key={`delay-mod-${i}`} className="hover:bg-red-50/20 transition-colors group">
@@ -737,7 +744,7 @@ export default function IndicatorsPage() {
                                             <tr>
                                                 <td colSpan={5} className="py-20 text-center">
                                                     <CheckCircle2 className="w-10 h-10 text-green-500 mx-auto mb-4 opacity-20" />
-                                                    <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">No hay moldes atrasados en este período</p>
+                                                    <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">No hay moldes atrasados a la fecha</p>
                                                 </td>
                                             </tr>
                                         )}
@@ -745,7 +752,7 @@ export default function IndicatorsPage() {
                                 </table>
                             </div>
                             <div className="px-8 py-4 bg-slate-50 dark:bg-slate-950 border-t border-slate-100 dark:border-slate-800 flex justify-between items-center text-[9px] font-black text-slate-400 uppercase tracking-widest">
-                                <span>Total atrasados: {tableRows.filter(r => !r.cumple).length}</span>
+                                <span>Total atrasados: {delayedRows.length}</span>
                                 <span>Reporte de Incumplimiento - Firplak S.A.</span>
                             </div>
                         </div>

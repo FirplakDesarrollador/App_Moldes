@@ -452,14 +452,8 @@ export const indicatorsService = {
     /**
      * MIGRATED TO base_datos_historico_moldes
      */
-    async getKPIs(dateRange: { start: string; end: string }): Promise<IndicatorStats & { atrasadosPrevios: MoldIndicatorRow[] }> {
+    async getKPIs(dateRange: { start: string; end: string }): Promise<IndicatorStats & { atrasadosActuales: MoldIndicatorRow[] }> {
         const supabase = createClient()
-        
-        const ACTIVE_STATES = [
-            'En reparación', 'En reparacion', 'EN REPARACION',
-            'En espera - Produccion', 'En espera - Producción', 'En espera produccion', 'EN ESPERA - PRODUCCION',
-            'En espera - Moldes', 'En espera - reparación', 'En espera moldes', 'EN ESPERA - MOLDES',
-        ]
 
         // 1. Fetch data from historical table
         // We fetch a slightly broader range to ensure we don't miss transitions, but deduplication handles it
@@ -489,17 +483,44 @@ export const indicatorsService = {
         }
         const entregadosRaw = deduplicated.filter(isResuelto)
 
-        // C. Atrasados previos: Esperados antes del inicio y que sigan activos (destruido NO es atrasado)
-        const atrasadosRaw = deduplicated.filter(r => {
-            const estado = (r.estado || '').toLowerCase()
-            return r.fecha_esperada && r.fecha_esperada < dateRange.start
-                && ACTIVE_STATES.includes(r.estado || '')
-                && !estado.includes('destruido')
-        })
+        // C. Atrasados a la fecha de revisión (hoy), sin importar el rango analizado.
+        //    Se toman del estado ACTUAL en BD_moldes: el histórico guarda muchas fotos
+        //    viejas "En reparacion" de eventos que luego se entregaron, así que no sirve
+        //    para saber qué sigue abierto. Atrasado = activo (reparación / espera),
+        //    con fecha esperada anterior a hoy y sin fecha de entrega.
+        const today = dayjs().format('YYYY-MM-DD')
+        const { data: bdActual, error: bdError } = await supabase
+            .from('BD_moldes')
+            .select('id, "Título", "CODIGO MOLDE", "DEFECTOS A REPARAR", "FECHA ENTRADA", "FECHA ESPERADA", "FECHA ENTREGA", ESTADO, Responsable, "Tipo de reparacion", Tipo')
+            .lt('FECHA ESPERADA', today)
+            .is('FECHA ENTREGA', null)
+
+        if (bdError) {
+            console.error('[Indicators/General] Error fetching BD_moldes atrasados:', bdError)
+            throw bdError
+        }
+
+        const atrasadosActuales: MoldIndicatorRow[] = (bdActual || [])
+            .filter((r: any) => {
+                const estado = (r.ESTADO || '').toLowerCase()
+                return (estado.includes('reparac') || estado.includes('espera')) && !estado.includes('destruido')
+            })
+            .map((r: any) => ({
+                id:                 Number(r.id),
+                serial:             (r['CODIGO MOLDE'] || '').trim(),
+                nombre_articulo:    r['Título'] || '',
+                fecha_esperada:     r['FECHA ESPERADA'] ? String(r['FECHA ESPERADA']).slice(0, 10) : null,
+                fecha_entrega:      null,
+                fecha_entrada:      r['FECHA ENTRADA'] ? String(r['FECHA ENTRADA']).slice(0, 10) : null,
+                estado:             r.ESTADO || 'PROCESO',
+                tipo_de_reparacion: r['Tipo de reparacion'] || '',
+                tipo:               r.Tipo || '',
+                defectos:           r['DEFECTOS A REPARAR'] || '',
+                responsable:        r.Responsable || '',
+            }))
 
         const comprometidos = comprometidosRaw.map(mapHistoricalRow)
         const entregados = entregadosRaw.map(mapHistoricalRow)
-        const atrasadosPrev = atrasadosRaw.map(mapHistoricalRow)
 
         // Unificar para la lista de detalles: Comprometidos + Entregados fuera de fecha esperada
         const todosMap: Record<string, MoldIndicatorRow> = {}
@@ -526,7 +547,7 @@ export const indicatorsService = {
         return {
             comprometidos,
             entregados,
-            atrasadosPrevios: atrasadosPrev,
+            atrasadosActuales,
             detalles: detallesUnificados,
             totalComprometidas,
             totalEntregadasATiempo,
